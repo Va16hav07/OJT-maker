@@ -2,7 +2,7 @@
 
 Fill your OJT (On-the-Job Training) daily journal PDF automatically. Upload your template, describe your internship work, and AI writes one entry per day straight onto the PDF pages.
 
-Works with **Google Gemini** or **OpenRouter**.
+Works with **Google Gemini**, **OpenRouter** or **Groq**.
 
 ---
 
@@ -53,6 +53,7 @@ You need a key from **one** of these:
 
 - **Google Gemini** (free): [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)
 - **OpenRouter** (free models available): [openrouter.ai/keys](https://openrouter.ai/keys)
+- **Groq** (free, no card needed): [console.groq.com/keys](https://console.groq.com/keys)
 
 **Paste your key in the app, under "AI provider".** Don't put it in a `.env` file or environment variable, because the app doesn't read keys from there. Your key is only used for that request and is never saved.
 
@@ -64,7 +65,7 @@ You need a key from **one** of these:
 
 1. **Upload** your journal PDF template. If you don't have one, use the **Default template PDF** link on the page.
 2. **Fill in** your dates, the days to skip, OJT timing, department, designation and a description of your work.
-3. **Choose an AI provider** and paste your API key. Leave the model field blank to use the default. For OpenRouter, the default is a free model.
+3. **Choose an AI provider** and paste your API key. Leave the model field blank to use the default. For OpenRouter, the default is a free model. For Groq, the default is `openai/gpt-oss-120b` on the free tier.
 4. Click **Split my work into days**, then check and edit each day.
 5. Click **Generate PDF**, wait for it to finish, and **download** your journal.
 
@@ -75,8 +76,9 @@ You need a key from **one** of these:
 - **Install error about Python version:** install Python 3.10+, delete the `venv` folder and install again.
 - **`uvicorn` not found:** use the `python -m uvicorn …` command shown above.
 - **Port 8000 in use:** add `--port 8001` and open http://localhost:8001.
-- **API key rejected:** make sure the key matches the provider you picked. Gemini keys start with `AIza` and OpenRouter keys start with `sk-or-`.
+- **API key rejected:** make sure the key matches the provider you picked. Gemini keys start with `AIza`, OpenRouter keys start with `sk-or-` and Groq keys start with `gsk_`.
 - **Rate limit / quota reached:** wait a minute and try again, or switch provider.
+- **Groq "request too big":** Groq's free tier limits tokens per minute. Shorten the work description, or try another Groq model in the model field.
 - **OpenRouter out of credits:** add credits, or type a free model ending in `:free` in the model field.
 
 ---

@@ -1,4 +1,4 @@
-"""Journal writing for OJT Maker, backed by Gemini or OpenRouter.
+"""Journal writing for OJT Maker, backed by Gemini, OpenRouter or Groq.
 
 Both providers get the same prompts and the same validation; only the transport differs.
 """
@@ -24,19 +24,27 @@ GEMINI_ALT_MODEL = "gemini-3.5-flash-lite"
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_TIMEOUT = 120  # seconds per request
+# Groq has a free tier (no card needed); its API is OpenAI-compatible.
+GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+# Groq models that accept strict json_schema output; others get plain JSON mode.
+GROQ_STRICT_SCHEMA_PREFIXES = ("openai/gpt-oss",)
 
+# batch_size: days written per request. Small batches keep each reply well under the
+# output limit; one request for a whole month got cut off and produced no entries.
+# parallel: requests in flight per API key.
+# Groq's free tier has a low tokens-per-minute limit that also counts max_tokens, so it gets
+# smaller batches, one request at a time per key, and max_tokens sized to each request.
 PROVIDERS = {
-    "gemini": {"label": "Gemini", "default_model": GEMINI_MODEL},
-    "openrouter": {"label": "OpenRouter", "default_model": OPENROUTER_MODEL},
+    "gemini": {"label": "Gemini", "default_model": GEMINI_MODEL, "batch_size": 7, "parallel": 4},
+    "openrouter": {"label": "OpenRouter", "default_model": OPENROUTER_MODEL, "batch_size": 7, "parallel": 4},
+    "groq": {"label": "Groq", "default_model": GROQ_MODEL, "batch_size": 3, "parallel": 1},
 }
 
-# Days written per request. Small batches keep each reply well under the
-# output limit; one request for a whole month got cut off and produced no entries.
-BATCH_SIZE = 7
-MAX_PARALLEL_REQUESTS = 4  # per API key
 MAX_PARALLEL_TOTAL = 12
 MAX_ATTEMPTS = 3
 RETRY_DELAYS = [5, 15, 30]  # seconds to wait after a rate-limit / overload error
+MAX_RETRY_WAIT = 60  # cap on a provider's retry-after hint
 MAX_OUTPUT_TOKENS = 16384
 
 # Filler the model sometimes falls back to; never acceptable in a journal.
@@ -121,10 +129,11 @@ def format_date(date_str: str) -> str:
 class _APIFailure(Exception):
     """A failed request, normalised across providers."""
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, retry_after=None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.retry_after = retry_after  # seconds, when the provider says how long to wait
 
     @property
     def retryable(self) -> bool:
@@ -134,9 +143,15 @@ class _APIFailure(Exception):
 def _friendly_error(llm: LLM, e: _APIFailure, key_index: int = 0) -> AIError:
     name, msg = llm.label, e.message
     if e.code in (401, 403) or "API key" in msg or "API_KEY" in msg:
-        where = "Google AI Studio" if llm.provider == "gemini" else "your OpenRouter account"
+        where = {"gemini": "Google AI Studio", "openrouter": "your OpenRouter account",
+                 "groq": "the Groq console"}[llm.provider]
         which = f"API key #{key_index + 1}" if len(llm.api_keys) > 1 else "the API key"
         return AIError(f"{name} rejected {which}. Check that it is correct and enabled in {where}.")
+    if e.code == 413:
+        return AIError(
+            f"This request is too big for {name}'s free limit on model '{llm.model}'. "
+            "Try a shorter work description, fewer days, or a model with a higher limit."
+        )
     if e.code == 402:
         return AIError(f"Your {name} account is out of credits. Add credits, or pick a free model (one ending in ':free').")
     if e.code == 429:
@@ -170,7 +185,7 @@ def _parse_json_reply(text: str) -> list:
     return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
 
-def _gemini_request(llm: LLM, api_key: str, prompt: str, item_model) -> list:
+def _gemini_request(llm: LLM, api_key: str, prompt: str, item_model, max_tokens=None) -> list:
     client = genai.Client(api_key=api_key)
     try:
         response = client.models.generate_content(
@@ -193,7 +208,7 @@ def _gemini_request(llm: LLM, api_key: str, prompt: str, item_model) -> list:
     return _parse_json_reply(response.text)
 
 
-def _openrouter_schema(item_model) -> dict:
+def _json_schema(item_model) -> dict:
     """OpenAI-style strict JSON schema: an object holding an "items" array."""
     item = item_model.model_json_schema()
     item["additionalProperties"] = False
@@ -205,39 +220,33 @@ def _openrouter_schema(item_model) -> dict:
     }
 
 
-def _openrouter_request(llm: LLM, api_key: str, prompt: str, item_model) -> list:
-    payload = {
-        "model": llm.model,
-        "messages": [{
-            "role": "user",
-            "content": prompt + '\nReply with JSON only: an object whose "items" array holds one object per day.',
-        }],
-        "temperature": 0.7,
-        "top_p": 0.95,
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": item_model.__name__.lower(), "strict": True, "schema": _openrouter_schema(item_model)},
-        },
-    }
-    headers = {"Authorization": f"Bearer {api_key}", "X-Title": "OJT Journal Maker"}
+def _retry_after(res) -> float | None:
     try:
-        res = httpx.post(OPENROUTER_URL, json=payload, headers=headers, timeout=OPENROUTER_TIMEOUT)
+        return float(res.headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _chat_completions_request(url, name, headers, payload) -> list:
+    """POST to an OpenAI-compatible chat completions endpoint and parse the JSON reply."""
+    try:
+        res = httpx.post(url, json=payload, headers=headers, timeout=OPENROUTER_TIMEOUT)
     except httpx.TimeoutException as e:
         raise _APIFailure(408, "The request timed out.") from e
     except httpx.HTTPError as e:
-        raise _APIFailure(503, f"Could not reach OpenRouter: {e}") from e
+        raise _APIFailure(503, f"Could not reach {name}: {e}") from e
 
     try:
         body = res.json()
     except ValueError:
         body = {}
-    # OpenRouter reports errors as {"error": {"code", "message"}}, sometimes with HTTP 200.
+    # Errors come as {"error": {"code", "message"}}; OpenRouter sometimes sends them with HTTP 200.
     err = body.get("error") if isinstance(body, dict) else None
     if res.status_code >= 400 or err:
         err = err if isinstance(err, dict) else {}
         code = err.get("code") if isinstance(err.get("code"), int) else res.status_code
-        raise _APIFailure(code if code >= 400 else 502, err.get("message") or res.text[:300] or "Unknown error")
+        raise _APIFailure(code if code >= 400 else 502, err.get("message") or res.text[:300] or "Unknown error",
+                          _retry_after(res))
 
     choices = body.get("choices") or []
     if not choices:
@@ -245,11 +254,56 @@ def _openrouter_request(llm: LLM, api_key: str, prompt: str, item_model) -> list
     return _parse_json_reply((choices[0].get("message") or {}).get("content"))
 
 
-_BACKENDS = {"gemini": _gemini_request, "openrouter": _openrouter_request}
+def _json_prompt(prompt: str) -> list:
+    return [{
+        "role": "user",
+        "content": prompt + '\nReply with JSON only: an object whose "items" array holds one object per day.',
+    }]
 
 
-def call_model(llm: LLM, prompt: str, item_model, on_retry=None) -> list:
+def _openrouter_request(llm: LLM, api_key: str, prompt: str, item_model, max_tokens=None) -> list:
+    payload = {
+        "model": llm.model,
+        "messages": _json_prompt(prompt),
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "max_tokens": MAX_OUTPUT_TOKENS,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": item_model.__name__.lower(), "strict": True, "schema": _json_schema(item_model)},
+        },
+    }
+    headers = {"Authorization": f"Bearer {api_key}", "X-Title": "OJT Journal Maker"}
+    return _chat_completions_request(OPENROUTER_URL, "OpenRouter", headers, payload)
+
+
+def _groq_request(llm: LLM, api_key: str, prompt: str, item_model, max_tokens=None) -> list:
+    payload = {
+        "model": llm.model,
+        "messages": _json_prompt(prompt),
+        "temperature": 0.7,
+        "top_p": 0.95,
+        "max_tokens": min(max_tokens or MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+    }
+    if llm.model.startswith(GROQ_STRICT_SCHEMA_PREFIXES):
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": item_model.__name__.lower(), "strict": True, "schema": _json_schema(item_model)},
+        }
+        payload["reasoning_effort"] = "low"  # reasoning tokens count against the free per-minute limit
+    else:
+        payload["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": f"Bearer {api_key}"}
+    return _chat_completions_request(GROQ_URL, "Groq", headers, payload)
+
+
+_BACKENDS = {"gemini": _gemini_request, "openrouter": _openrouter_request, "groq": _groq_request}
+
+
+def call_model(llm: LLM, prompt: str, item_model, on_retry=None, max_tokens=None) -> list:
     """Send one request and return the parsed JSON (list of dicts).
+
+    max_tokens is the expected reply size; only providers whose rate limits count it (Groq) use it.
 
     On a rate limit or overload the request moves straight on to the next key; only when every
     key has failed in a row does it wait (RETRY_DELAYS) and go round again.
@@ -259,7 +313,7 @@ def call_model(llm: LLM, prompt: str, item_model, on_retry=None) -> list:
     while True:
         key_index = llm.next_key()
         try:
-            return _BACKENDS[llm.provider](llm, llm.api_keys[key_index], prompt, item_model)
+            return _BACKENDS[llm.provider](llm, llm.api_keys[key_index], prompt, item_model, max_tokens)
         except _APIFailure as e:
             if not e.retryable:
                 raise _friendly_error(llm, e, key_index) from e
@@ -268,9 +322,13 @@ def call_model(llm: LLM, prompt: str, item_model, on_retry=None) -> list:
                 continue  # another key may still have quota
             if waits >= len(RETRY_DELAYS):
                 raise _friendly_error(llm, e, key_index) from e
+            delay = RETRY_DELAYS[waits]
+            if e.retry_after:
+                delay = max(delay, min(e.retry_after, MAX_RETRY_WAIT))
+            delay = int(delay + 0.999)
             if on_retry:
-                on_retry(RETRY_DELAYS[waits])
-            time.sleep(RETRY_DELAYS[waits])
+                on_retry(delay)
+            time.sleep(delay)
             waits += 1
             failed_in_row = 0
 
@@ -299,7 +357,7 @@ WORK:
 
     by_day = {}
     for _ in range(MAX_ATTEMPTS):
-        for item in call_model(llm, prompt, DayWork):
+        for item in call_model(llm, prompt, DayWork, max_tokens=num_days * 160 + 1000):
             day, work = item.get("day"), str(item.get("work", "")).strip()
             if isinstance(day, int) and 1 <= day <= num_days and work and not PLACEHOLDER_RE.match(work):
                 by_day.setdefault(day, work)
@@ -404,7 +462,7 @@ def _generate_batch(llm: LLM, timeline: str, day_numbers: list, on_retry=None) -
     pending = list(day_numbers)
     for attempt in range(MAX_ATTEMPTS):
         prompt = JOURNAL_PROMPT.format(timeline=timeline, days=", ".join(f"Day {d}" for d in pending))
-        for raw in call_model(llm, prompt, JournalEntry, on_retry):
+        for raw in call_model(llm, prompt, JournalEntry, on_retry, max_tokens=len(pending) * 900 + 1000):
             day = raw.get("day")
             if day not in pending or day in done:
                 continue
@@ -430,10 +488,11 @@ def generate_all_journals(llm: LLM, daily_data: list, on_progress=None, on_retry
     """
     timeline = "\n".join(f"Day {d['day']} ({d['date']}): {d['work']}" for d in daily_data)
     day_numbers = [d["day"] for d in daily_data]
-    batches = [day_numbers[i:i + BATCH_SIZE] for i in range(0, len(day_numbers), BATCH_SIZE)]
+    size = PROVIDERS[llm.provider]["batch_size"]
+    batches = [day_numbers[i:i + size] for i in range(0, len(day_numbers), size)]
 
     results = {}
-    workers = min(MAX_PARALLEL_REQUESTS * len(llm.api_keys), MAX_PARALLEL_TOTAL)
+    workers = min(PROVIDERS[llm.provider]["parallel"] * len(llm.api_keys), MAX_PARALLEL_TOTAL)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(_generate_batch, llm, timeline, batch, on_retry) for batch in batches]
         for future in as_completed(futures):

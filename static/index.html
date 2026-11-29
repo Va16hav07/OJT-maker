@@ -459,7 +459,7 @@
   <!-- ── Step 1: Details ── -->
   <section class="panel active" id="panel-1" aria-labelledby="title-1">
     <h1 class="page-title display" id="title-1">Turn one description of your OJT into a <span class="hl">filled daily journal</span>.</h1>
-    <p class="lede">Upload your journal template, describe what you worked on, and an AI model (Gemini or any OpenRouter model) writes one entry per day straight onto the PDF pages.</p>
+    <p class="lede">Upload your journal template, describe what you worked on, and an AI model (Gemini, Groq or any OpenRouter model) writes one entry per day straight onto the PDF pages.</p>
 
     <form class="layout" id="details-form" novalidate>
       <div class="layout-main">
@@ -558,6 +558,10 @@
             <label class="choice">
               <input type="radio" name="ai_provider" value="openrouter" />
               <span><span class="choice-title">OpenRouter</span><span class="choice-sub">Free models, no card needed</span></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="ai_provider" value="groq" />
+              <span><span class="choice-title">Groq</span><span class="choice-sub">Free key, no card needed, very fast</span></span>
             </label>
           </fieldset>
           <div class="field key-field">
@@ -993,6 +997,11 @@
       name: 'OpenRouter', keyLabel: 'OpenRouter API key', placeholder: 'sk-or-…', model: 'openrouter/free',
       link: 'https://openrouter.ai/keys', linkText: 'Get a free key',
       hint: 'Blank uses openrouter/free, which picks a free model for you. For better quality, enter a paid model such as google/gemini-3.5-flash-lite.',
+    },
+    groq: {
+      name: 'Groq', keyLabel: 'Groq API key', placeholder: 'gsk_…', model: 'openai/gpt-oss-120b',
+      link: 'https://console.groq.com/keys', linkText: 'Get a free key',
+      hint: 'Leave blank for openai/gpt-oss-120b. The free tier has a per-minute limit, so long journals may pause and retry; adding a second key speeds it up.',
     },
   };
   function currentProviderValue() { return document.querySelector('input[name="ai_provider"]:checked').value; }

@@ -112,7 +112,7 @@ def generate_pdf_background(task_id: str, llm: LLM):
         journal_end_page = task.get("journal_end_page")
         total = len(daily_work)
 
-        # STEP 1: Write the entries (Gemini or OpenRouter, in batches). A failure stops the task with
+        # STEP 1: Write the entries (Gemini, OpenRouter or Groq, in batches). A failure stops the task with
         # a readable reason rather than filling the journal with placeholder text.
         task["message"] = "Writing journal entries..."
         print(f"[Task {task_id}] Writing {total} entries...")
