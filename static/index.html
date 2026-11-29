@@ -322,6 +322,9 @@
       display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; border: 1px solid transparent;
     }
     .btn-lg { min-height: 52px; font-size: 16px; }
+    .btn-sm { min-height: 38px; padding: 0 14px; font-size: 14px; }
+    .btn-outline:disabled { opacity: 0.5; cursor: not-allowed; }
+    .weekday-skip { margin-top: 10px; }
     .btn-primary { background: var(--accent); color: var(--on-accent); }
     .btn-primary:hover { background: var(--accent-h); color: var(--on-accent); }
     .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -487,6 +490,10 @@
             <div class="chip-box" id="chip-box">
               <span id="skip-chips" style="display: contents;"></span>
               <input type="text" id="skip-dates" class="chip-input" placeholder="Pick dates" readonly />
+            </div>
+            <div class="btn-row weekday-skip">
+              <button type="button" class="btn btn-outline btn-sm" id="skip-saturdays" data-weekday="6" data-name="Saturdays" disabled>Skip all Saturdays</button>
+              <button type="button" class="btn btn-outline btn-sm" id="skip-sundays" data-weekday="0" data-name="Sundays" disabled>Skip all Sundays</button>
             </div>
           </div>
           <div class="fields" style="margin-top: 16px;">
@@ -931,6 +938,41 @@
   }
   function skipDatesValue() { return fpSkipDates.selectedDates.map(fmtISO).join(','); }
 
+  // ── Skip all Saturdays / Sundays in the selected range ──
+  const weekdayBtns = [$('skip-saturdays'), $('skip-sundays')];
+  function weekdayDatesInRange(weekday) {
+    const start = parseInputDate(val('start-date'));
+    const end = parseInputDate(val('end-date'));
+    if (!start || !end || end < start) return [];
+    const out = [];
+    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+      if (d.getDay() === weekday) out.push(new Date(d));
+    }
+    return out;
+  }
+  function updateWeekdayBtns() {
+    const skippedTimes = new Set(fpSkipDates.selectedDates.map(d => fmtISO(d)));
+    weekdayBtns.forEach(btn => {
+      const days = weekdayDatesInRange(Number(btn.dataset.weekday));
+      btn.disabled = days.length === 0;
+      const allSkipped = days.length > 0 && days.every(d => skippedTimes.has(fmtISO(d)));
+      btn.textContent = (allSkipped ? 'Unskip all ' : 'Skip all ') + btn.dataset.name;
+      btn.setAttribute('aria-pressed', String(allSkipped));
+    });
+  }
+  weekdayBtns.forEach(btn => btn.addEventListener('click', () => {
+    const days = weekdayDatesInRange(Number(btn.dataset.weekday));
+    if (!days.length) return;
+    const dayKeys = new Set(days.map(fmtISO));
+    const current = fpSkipDates.selectedDates;
+    const currentKeys = new Set(current.map(fmtISO));
+    const allSkipped = days.every(d => currentKeys.has(fmtISO(d)));
+    const next = allSkipped
+      ? current.filter(d => !dayKeys.has(fmtISO(d)))
+      : current.concat(days.filter(d => !currentKeys.has(fmtISO(d))));
+    fpSkipDates.setDate(next, true);
+  }));
+
   // ── Page range ──
   function journalRange() {
     const custom = document.querySelector('input[name="journal_page_type"]:checked').value === 'custom';
@@ -978,6 +1020,7 @@
     return new Date(y, m - 1, d);
   }
   function updateSummary() {
+    updateWeekdayBtns();
     const start = parseInputDate(val('start-date'));
     const end = parseInputDate(val('end-date'));
     const range = journalRange();
