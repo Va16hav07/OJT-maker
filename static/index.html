@@ -570,7 +570,7 @@
               <input class="input" type="password" id="api-key" placeholder="AIza…" autocomplete="off" spellcheck="false" aria-describedby="api-key-hint" />
               <a class="icon-link" id="api-key-link" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener"><span id="api-key-link-text">Get a free key</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
             </div>
-            <p class="hint" id="api-key-hint">Hitting rate limits? Paste two or more keys separated by commas; requests are shared between them.</p>
+            <p class="hint" id="api-key-hint">Extra keys (separated by commas) are backups. They only add quota if they belong to different accounts or projects.</p>
           </div>
           <div class="field key-field">
             <label for="ai-model">Model <span class="label-note">(optional)</span></label>
@@ -991,7 +991,7 @@
     gemini: {
       name: 'Gemini', keyLabel: 'Gemini API key', placeholder: 'AIza…', model: 'gemini-3.5-flash',
       link: 'https://aistudio.google.com/app/apikey', linkText: 'Get a free key',
-      hint: 'Leave blank for the default. If Gemini says it is overloaded, try another model such as gemini-3.5-flash-lite.',
+      hint: 'Leave blank for the default. If it is overloaded, the app switches to gemini-3.5-flash-lite by itself.',
     },
     openrouter: {
       name: 'OpenRouter', keyLabel: 'OpenRouter API key', placeholder: 'sk-or-…', model: 'openrouter/free',
@@ -1001,7 +1001,7 @@
     groq: {
       name: 'Groq', keyLabel: 'Groq API key', placeholder: 'gsk_…', model: 'openai/gpt-oss-120b',
       link: 'https://console.groq.com/keys', linkText: 'Get a free key',
-      hint: 'Leave blank for openai/gpt-oss-120b. The free tier has a per-minute limit, so long journals may pause and retry; adding a second key speeds it up.',
+      hint: 'Leave blank for openai/gpt-oss-120b. The free tier has a per-minute limit, so long journals pause between batches. Expect several minutes for a month.',
     },
   };
   function currentProviderValue() { return document.querySelector('input[name="ai_provider"]:checked').value; }
@@ -1219,7 +1219,7 @@
       if (!res.ok) throw new Error(data.error || 'Generate failed');
 
       resetProgress();
-      $('stage-1-sub').textContent = `${plural(dailyWork.length, 'day')}, written a week at a time`;
+      $('stage-1-sub').textContent = `${plural(dailyWork.length, 'day')}, written a few days at a time`;
       goToStep(3);
       startPolling();
     } catch (err) {
@@ -1293,6 +1293,15 @@
     if (!currentTaskId) return;
     try {
       const res = await fetch('/status/' + currentTaskId);
+      if (res.status === 404) {
+        clearInterval(pollInterval);
+        stopCreep();
+        $('status-msg').textContent = '';
+        $('progress-label').textContent = 'Something went wrong';
+        showError('error-3', 'The server lost this job, probably because it restarted. Go back to step 1 and upload again; copy any day edits you want to keep first.');
+        $('error-3-actions').hidden = false;
+        return;
+      }
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Status error');
 

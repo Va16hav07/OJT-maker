@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, UploadFile, File, Form
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +18,7 @@ from dateutil.parser import parse as parse_date
 import pypdf
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ai_helper import LLM, AIError, make_llm, split_work_into_days, generate_all_journals
+from ai_helper import LLM, AIError, make_llm, split_work_into_days, generate_all_journals, entry_key, wait_message
 from pdf_filler import fill_pdf_with_overlay
 
 # Set temp directory for Vercel
@@ -122,10 +123,11 @@ def generate_pdf_background(task_id: str, llm: LLM):
             task["progress"] = int(done / total * 90)
             task["message"] = f"Written {done} of {total} days..."
 
-        def on_retry(seconds):
-            task["message"] = f"{llm.label} is busy, retrying in {seconds} s..."
+        def on_retry(seconds, kind):
+            task["message"] = wait_message(llm, seconds, kind)
 
-        all_entries = generate_all_journals(llm, daily_work, on_progress=on_progress, on_retry=on_retry)
+        all_entries = generate_all_journals(llm, daily_work, on_progress=on_progress, on_retry=on_retry,
+                                            saved=task["entries"])
         print(f"[Task {task_id}] All entries written")
 
         # STEP 2: Build pages_data locally (NO API CALLS HERE)
@@ -168,16 +170,28 @@ def generate_pdf_background(task_id: str, llm: LLM):
         print(f"[Task {task_id}] COMPLETE - File saved to {tmp.name}")
 
     except Exception as e:
+        message = str(e)
+        kept = sum(entry_key(d) in task["entries"] for d in task["daily_work"])
+        if isinstance(e, AIError) and kept:
+            message += f" {kept} of {len(task['daily_work'])} days are kept; trying again writes only the rest."
+        task["message"] = message
         task["status"] = "error"
-        task["message"] = str(e)
         print(f"[Task {task_id}] FAILED: {e}")
         print(traceback.format_exc())
+    finally:
+        task["running"] = False
+
+
+class DayItem(BaseModel):
+    day: int
+    date: str
+    work: str
 
 
 class GenerateRequest(BaseModel):
     task_id: str
     api_key: str
-    daily_work: list  # [{day, date, work}, ...]
+    daily_work: list[DayItem]
     provider: str = "gemini"
     model: str = ""
 
@@ -262,7 +276,7 @@ async def upload(
                 pass
 
         # Split work into days via the chosen AI provider
-        daily_work = split_work_into_days(llm, work_description, working_days, num_days)
+        daily_work = await run_in_threadpool(split_work_into_days, llm, work_description, working_days, num_days)
 
         task_id = str(uuid.uuid4())
         tasks[task_id] = {
@@ -270,6 +284,8 @@ async def upload(
             "pdf_bytes": pdf_bytes,
             "working_days": working_days,
             "daily_work": daily_work,
+            "entries": {},  # finished entries, kept across retries
+            "running": False,
             "ojt_timing": ojt_timing,
             "department": department,
             "designation": designation,
@@ -319,8 +335,12 @@ async def generate(req: GenerateRequest):
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
 
+    if task["running"]:
+        return JSONResponse(status_code=409, content={"error": "This journal is already being generated. Please wait for it to finish."})
+
     # Update daily_work with user edits
-    task["daily_work"] = req.daily_work
+    task["running"] = True
+    task["daily_work"] = [d.model_dump() for d in req.daily_work]
     task["status"] = "pending"
     task["progress"] = 0
     task["current_page"] = 0

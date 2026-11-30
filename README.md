@@ -57,7 +57,7 @@ You need a key from **one** of these:
 
 **Paste your key in the app, under "AI provider".** Don't put it in a `.env` file or environment variable, because the app doesn't read keys from there. Your key is only used for that request and is never saved.
 
-**Rate limits?** Paste several keys in the same field, separated by commas (e.g. `AIza...one, AIza...two`). Requests are shared between the keys, and when one hits its limit the app switches to the next, so you get the combined quota of all of them. Keys from different Google accounts/projects work best; keys from the same project share one quota.
+**Rate limits?** You can paste several keys in the same field, separated by commas; the app moves to the next when one hits a limit. This only adds quota if the keys belong to different Google projects or Groq organizations. OpenRouter limits are global, so extra keys there don't help.
 
 ---
 
@@ -77,7 +77,9 @@ You need a key from **one** of these:
 - **`uvicorn` not found:** use the `python -m uvicorn …` command shown above.
 - **Port 8000 in use:** add `--port 8001` and open http://localhost:8001.
 - **API key rejected:** make sure the key matches the provider you picked. Gemini keys start with `AIza`, OpenRouter keys start with `sk-or-` and Groq keys start with `gsk_`.
-- **Rate limit / quota reached:** wait a minute and try again, or switch provider.
+- **Per-minute limit:** wait a minute and try again. Finished days are kept, so only the rest is written.
+- **Daily quota used up:** waiting a minute won't help. Switch model or provider, or try again after the quota resets.
+- **Deploying:** use a long-running host (Render, Railway, a VPS). Jobs live in server memory and the bundled template is over Vercel's 4.5 MB request limit, so serverless hosting is unreliable.
 - **Groq "request too big":** Groq's free tier limits tokens per minute. Shorten the work description, or try another Groq model in the model field.
 - **OpenRouter out of credits:** add credits, or type a free model ending in `:free` in the model field.
 
