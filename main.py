@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import uuid
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dateutil.parser import parse as parse_date
@@ -20,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ai_helper import LLM, AIError, make_llm, split_work_into_days, generate_all_journals, entry_key, wait_message
 from pdf_filler import fill_pdf_with_overlay
+from pdf_editor import PDFEditError, apply_pdf_edits
 
 # Set temp directory for Vercel
 if 'VERCEL' in os.environ:
@@ -392,7 +394,55 @@ async def download(task_id: str):
 
 @app.get("/")
 async def root():
+    return FileResponse(STATIC_DIR / "home.html")
+
+
+@app.get("/ojt")
+async def ojt_page():
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/editor")
+async def editor_page():
+    return FileResponse(STATIC_DIR / "editor.html")
+
+
+@app.post("/pdf/edit")
+async def edit_pdf(
+    pdf_file: UploadFile = File(...),
+    operations: str = Form(...),
+    asset_keys: str = Form(default="[]"),
+    assets: list[UploadFile] = File(default=[]),
+):
+    try:
+        ops = json.loads(operations)
+        if not isinstance(ops, list):
+            return JSONResponse(status_code=400, content={"error": "operations must be a JSON array."})
+        keys = json.loads(asset_keys)
+        if not isinstance(keys, list):
+            return JSONResponse(status_code=400, content={"error": "asset_keys must be a JSON array."})
+    except json.JSONDecodeError as exc:
+        return JSONResponse(status_code=400, content={"error": f"Invalid JSON payload: {exc}"})
+
+    pdf_bytes = await pdf_file.read()
+    asset_map: dict[str, bytes] = {}
+    for i, upload_item in enumerate(assets):
+        key = str(keys[i]) if i < len(keys) else (upload_item.filename or f"asset_{i}")
+        asset_map[key] = await upload_item.read()
+
+    try:
+        edited_bytes = await run_in_threadpool(apply_pdf_edits, pdf_bytes, ops, asset_map)
+    except PDFEditError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    except Exception:
+        return JSONResponse(status_code=500, content={"error": traceback.format_exc()})
+
+    base_name = Path(pdf_file.filename or "document.pdf").stem
+    return Response(
+        content=edited_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{base_name}_edited.pdf"'},
+    )
 
 
 @app.get("/download-template")
